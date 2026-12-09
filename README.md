@@ -1,46 +1,80 @@
 # codex-subagent
 
-让支持 Agent Skills 的主代理（如 Antigravity CLI / agy、Claude Code、Cursor 等）把任务交给本机 Codex CLI 执行，并在后续对话里按任务名恢复同一个 Codex 线程。适合需要反复验证、修正的开发、排查和独立评审任务。
+English | [简体中文](README.zh-CN.md)
 
-## 安装
+An Agent Skill that lets a host coding agent (such as Antigravity CLI / `agy`, Claude Code, or Cursor) delegate coding, independent review, debugging, and multi-turn iteration to your local **Codex CLI**, with live terminal takeover, automatic handback, mid-turn steering, cancellation, and cross-session resumption.
 
-需要 Python 3.10+、已登录的 Codex CLI，以及支持 Agent Skills 的宿主代理。若使用 `gh skill install`，在仓库发布后将下面的 `OWNER/REPO` 换成实际仓库名，并将 `<SKILLS_DIR>` 替换为宿主对应的技能目录（例如 `~/.agents/skills`、`~/.gemini/config/skills`、`~/.claude/skills` 等）。
+## Key Capabilities
+
+- **Live shared-daemon mode (default)**: `dispatch` starts a Codex turn on the local shared daemon and immediately prints a copyable `takeover_command`. You can attach the native Codex TUI at any time (`attach`), steer an active turn (`steer`), interrupt it (`cancel`), and let the host agent wait via `reclaim` until both the terminal takeover and active turn finish.
+- **Structured verification output**: `inspect` and `reclaim` return recent turns along with deduplicated `touched_files` and `commands` (command, status, exit code) so the host agent can independently verify edits and test runs.
+- **Standalone exec mode**: `run` and `resume` support `--worktree` (parallel isolated edits in the same repo), `--add-dir`, `--profile`, `--output-schema`, `--search`, `-i` (images), and `--dry-run`, while preserving full stderr logs (`stderr_log`) on failure.
+- **Cross-session lookup & diagnostics**: `list` tracks task titles, working directories, and Codex thread UUIDs in `${XDG_STATE_HOME:-$HOME/.local/state}/codex-subagent/sessions.sqlite3` (scoped by `CODEX_HOME`). `doctor` checks the local `codex` CLI, authentication status, `config.toml` defaults, shared daemon, and live-mode runtime dependencies.
+
+## Prerequisites
+
+- Python 3.10+
+- Local [Codex CLI](https://github.com/openai/codex) installed and authenticated (`codex login`)
+- A host agent that supports Agent Skills
+- For live mode (`dispatch` / `steer` / `cancel` / `attach` / `reclaim` / `continue`): local Codex shared daemon plus `websockets` (15/16) or `uv` (which auto-provisions `websockets`)
+
+## Installation
+
+Install from GitHub with `gh skill install`, replacing `<SKILLS_DIR>` with your host agent's skill directory (for example `~/.gemini/config/skills`, `~/.agents/skills`, or `~/.claude/skills`):
 
 ```sh
-gh skill install OWNER/REPO codex-subagent --dir "<SKILLS_DIR>"
+gh skill install Huffer342-WSH/codex-subagent codex-subagent --dir "<SKILLS_DIR>"
 ```
 
-已经下载源码时，也可以在仓库根目录安装：
+If you have already cloned this repository, install from the local checkout:
 
 ```sh
 gh skill install . codex-subagent --from-local --dir "<SKILLS_DIR>"
 ```
 
-如果该目录已有自己维护的同名 skill 或软链接，先确认要保留的版本。重启或打开新的代理会话即可使用。
+If `<SKILLS_DIR>/codex-subagent` already exists as a custom copy or symlink, verify which version you want to keep before installing. Start a new agent session to load the skill.
 
-## 使用
+Verify your local environment at any time:
 
-在任意已加载本技能的代理中说「让 Codex 只读评审当前仓库的配置加载，任务名叫配置加载评审」。下次在同一个工作目录说「继续配置加载评审，让 Codex 再检查空配置的情况」。
+```sh
+python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" doctor
+```
 
-实时派发使用 `dispatch`，会立即打印可复制的终端接管命令。用户打开 Codex 查看或输入时，其他终端仍可通过 `steer` 引导当前回合。用 `reclaim` 等待人工退出并读取最近四轮对话，再按交接结果继续。实时命令需要本机共享 daemon 和 websockets 15/16，安装 uv 后可自动加载依赖。命令示例见 [SKILL.md](skills/codex-subagent/SKILL.md)。
+## Usage
 
-任务名、工作目录和 Codex 线程 UUID 存在 `${XDG_STATE_HOME:-$HOME/.local/state}/codex-subagent/sessions.sqlite3`（按 `CODEX_HOME` 隔离），对话内容仍由 Codex 保存。可用以下命令查看当前项目的已登记会话：
+In any host agent with this skill loaded, ask naturally:
+
+> "Ask Codex to run a read-only review of the configuration loader in this repo."
+
+> "Continue that review session and ask Codex to check empty-config handling as well."
+
+The skill invokes `dispatch` by default and shows a `takeover_command` so you can open the live session in native Codex TUI whenever needed. While you watch or intervene, `reclaim` waits for your terminal to exit and the active turn to settle before handing control back to the host agent.
+
+List recorded sessions for the current working directory:
 
 ```sh
 python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" list -C "$PWD"
 ```
 
-## 更新和卸载
+Full command reference and workflow rules are documented in [skills/codex-subagent/SKILL.md](skills/codex-subagent/SKILL.md), or inspect them directly via the script:
 
-从 GitHub 安装后，通过同一个目录更新：
+```sh
+python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" help live
+python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" help exec
+python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" help util
+```
+
+## Update & Uninstall
+
+Update an existing GitHub installation:
 
 ```sh
 gh skill update codex-subagent --dir "<SKILLS_DIR>"
 ```
 
-卸载时移走安装目录中的 `codex-subagent` 子目录即可。已有任务索引和 Codex 会话保存在各自的用户目录，可在重装后继续使用。
+To uninstall, remove the `codex-subagent` directory from `<SKILLS_DIR>`. Your Codex conversations and local session index remain intact in user state directories and can be reused after reinstalling.
 
-## 发布前验证
+## Development & Verification
 
 ```sh
 gh skill publish . --dry-run
