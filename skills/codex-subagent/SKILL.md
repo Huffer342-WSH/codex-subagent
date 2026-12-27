@@ -1,21 +1,21 @@
 ---
 name: codex-subagent
-description: 调用本地 Codex CLI 作为子代理执行代码开发、独立评审、故障排查或多轮修改，支持回合内插话、用户终端接管与自动交还、以及跨会话复用。当用户要求交给 Codex 完成或复核任务、或续办已有 Codex 会话时使用。
+description: 调用本地 Codex CLI 作为子代理执行代码开发、独立评审、故障排查或多轮修改，支持异步派发、回合内追加插话、中止、结构化回收与跨会话复用。当用户要求交给 Codex 完成或复核任务、或续办已有 Codex 会话时使用。
 ---
 
 # 用 Codex 作为子代理
 
-通过封装脚本 [codex_subagent.py](./scripts/codex_subagent.py) 调用本地 `codex`，不要直接运行交互式 `codex` TUI。
+通过轻量封装脚本 [codex_subagent.py](./scripts/codex_subagent.py) 连接本机 Codex 共享 daemon 执行任务，不要直接运行交互式 `codex` TUI。
 - **脚本定位**：从当前 `SKILL.md` 所在目录定位绝对路径（下文记作 `<SKILL_DIR>/scripts/codex_subagent.py`），每次直接传绝对路径。
-- **运行前提**：`codex` 需要访问网络与 `$CODEX_HOME`（默认 `~/.codex`）；若宿主默认在无网络或受限沙箱中执行，先申请权限。
-- **输出约定**：除 `attach` 与 `help`/`--help` 外，标准输出均为 JSON。
+- **跨平台说明**：Linux / macOS 用 `python3`；Windows 用 `python`（勿用 Microsoft Store 的 `python3` 占位符），PowerShell 多行输入改用 `@' ... '@ | python ...` 或 `-p "..."`。实时协议需 Python `websockets`（15/16）或 `uv`（装有 `uv` 时自动准备；Windows 通过原生 Winsock `AF_UNIX` 连接共享 daemon）。
+- **运行前提与输出**：`codex` 需要网络与 `$CODEX_HOME`（默认 `~/.codex`）；脚本除 `--help` 外均输出 JSON。
 
-## 常见流程（实时共享模式，默认）
+## 默认流程（共享 daemon 异步模式）
 
-### 1. 创建会话并后台等待
+### 1. 启动任务并后台等待
 
 ```sh
-python3 "<SKILL_DIR>/scripts/codex_subagent.py" dispatch \
+python3 "<SKILL_DIR>/scripts/codex_subagent.py" start \
   -C "/path/to/repo" -n "修复 SystemService HIL IO 超时" -s "workspace-write" -e "high" <<'TASK'
 1. 目标与背景：...
 2. 允许修改的范围：...（不要修改范围外文件，不要创建 git commit）
@@ -23,15 +23,15 @@ python3 "<SKILL_DIR>/scripts/codex_subagent.py" dispatch \
 TASK
 ```
 
-- **会话命名（`-n`）**：使用与用户对话一致的自然语言正常书写（如中文用户写 `"评审 SystemService HIL IO"`，英文用户写 `"Review SystemService HIL IO"`），不要用全小写连字符 slug（如 `system-service-hil-io-review`）。
-- 改代码用 `-s workspace-write`，评审/排查一律用 `-s read-only`（未经用户明确授权不传 `danger-full-access`）；评审提示词只给路径/diff/背景，不塞预设结论。
-- 收到 `status == "STARTED"` 后，**立即把 `takeover_command` 原样展示给用户**，并保留 `thread_id`、`turn_id`。
-- 随即用宿主后台机制运行 `reclaim` 等待完成（不要短间隔 `sleep` 轮询）：
+- **会话命名（`-n`）**：使用与用户对话一致的自然语言（如 `"评审 SystemService HIL IO"`），方便事后在终端复用；不要用全小写连字符 slug。
+- **沙箱策略**：改代码用 `-s workspace-write`，评审/排查一律用 `-s read-only`（未经用户明确授权不传 `danger-full-access`）；评审提示词只给路径/diff/背景，不塞预设结论。
+- 收到 `status == "STARTED"` 后保留 `thread_id` 与 `turn_id`，随即用宿主后台机制运行 `wait`（不要短间隔 `sleep` 轮询）：
   ```sh
-  python3 "<SKILL_DIR>/scripts/codex_subagent.py" reclaim --session "<thread_id>"
+  python3 "<SKILL_DIR>/scripts/codex_subagent.py" wait --session "<thread_id>"
   ```
+- **避免污染 Codex App 列表**：`wait` 完成后默认自动归档会话（`archived: true`），不会堆在普通打开的 Codex App 主列表里；若用户明确希望直接留在主列表，传 `wait --keep`；若是一次性不需复用的查询，可在 `start` 时传 `--ephemeral`。
 
-### 2. 中途查看、插话或中止
+### 2. 中途查看、追加插话或中止
 
 ```sh
 python3 "<SKILL_DIR>/scripts/codex_subagent.py" inspect --session "<thread_id>"
@@ -39,30 +39,35 @@ python3 "<SKILL_DIR>/scripts/codex_subagent.py" steer --session "<thread_id>" --
 python3 "<SKILL_DIR>/scripts/codex_subagent.py" cancel --session "<thread_id>" --turn "<turn_id>"
 ```
 
-### 3. 用户临时接管与自动交还
+### 3. 独立验收与复用会话
 
-用户在终端执行 `takeover_command` 即可打开原生 Codex TUI 实时查看或干预。只要该接管终端未退出，`reclaim` 会一直等待；用户退出且当前回合结束后，`reclaim` 自动返回 `status == "READY"`、`turns`（检查每轮 `status`）与 `latest_turn_id`。
-
-### 4. 独立验收与复用会话
-
-- **必须独立验收**（回复只是 Codex 自述）：修改类结合返回的 `touched_files` / `commands` 在 `execution_dir` 检查 `git status --short`、`git diff` 与关键测试；评审类核对源码与行号、剔除误报后再回复用户，且**呈现 findings 后默认停下来等待用户确认要修复哪些，不擅自改代码**。
-- **失败不顶替**：Codex 调用失败或返回不完整时，如实汇报错误与 `stderr_tail` / `stderr_log` 摘要并停止，不要在主代理侧脑补或代写冒充 Codex 结果。
-- **继续下一轮**：核对完成后调用 `continue`，再后台运行 `reclaim`（若报回合已变或用户重新接管，重新 `reclaim`）：
+- **必须独立验收**（回复只是 Codex 自述）：`wait` 返回 `status == "READY"`、`turns`、`touched_files` 与 `commands`。修改类结合 `touched_files` / `commands` 在 `execution_dir` 检查 `git status --short`、`git diff` 与关键测试；评审类核对源码与行号、剔除误报后再回复用户，且**呈现 findings 后默认停下来等待用户确认要修复哪些，不擅自改代码**。
+- **失败不顶替**：Codex 调用失败或返回不完整时，如实汇报错误并停止，不要在主代理侧脑补或代写冒充 Codex 结果。
+- **继续下一轮**：
   ```sh
   python3 "<SKILL_DIR>/scripts/codex_subagent.py" continue \
-    --session "<thread_id>" --after-turn "<latest_turn_id>" -p "按刚确认的范围继续修改"
+    --session "<thread_id>" -p "按刚确认的范围继续修改"
   ```
-- **跨会话找回**：新对话中先运行 `list -C "/path/to/repo"` 按任务名查找 `thread_id`。
+  再后台运行 `wait`。
+- **查找、重命名与放回 Codex 正常列表**：
+  ```sh
+  python3 "<SKILL_DIR>/scripts/codex_subagent.py" list -C "/path/to/repo"            # 同时查活跃与已归档会话
+  python3 "<SKILL_DIR>/scripts/codex_subagent.py" rename --session "<thread_id>" -n "新会话标题"
+  python3 "<SKILL_DIR>/scripts/codex_subagent.py" unarchive --session "<thread_id>" # 放回 Codex App 正常列表供用户承接
+  ```
+- **跨对话复用**：新对话中用户要求继续之前的 Codex 任务时，先 `list -C "/path/to/repo"` 找对应 `thread_id`，再用 `continue`（已归档会话会自动先取消归档再续跑，跑完 `wait` 再自动归档）。
+- **用户承接使用**：当用户希望把某个子代理会话转到正常 Codex App / TUI 中自己继续时，运行 `unarchive --session "<thread_id>"` 即可立刻放回 Codex 正常列表，或提供 `wait` 返回的 `unarchive_command` / `resume_command`。
 
-## 其他场景与按需查看帮助
+## 原生 Codex CLI（脚本不重复封装的场景）
 
-需要 `--worktree`（并行修改同一仓库）、`--add-dir`、`--skip-git-repo-check`、`--output-schema`、`-i`（图片）、`--search`、`--dry-run` 或环境不支持共享 daemon 时，改用独立 `run` / `resume`。
+以下场景直接调用原生 `codex` CLI（不要猜测参数，可随时查 `codex <subcmd> --help`）：
 
-详细参数、错误字段与辅助命令通过脚本分模块查看，不要猜测参数：
-
-```sh
-python3 "<SKILL_DIR>/scripts/codex_subagent.py" help live        # 实时派发 / 插话 / 中止 / 接管 / 交还
-python3 "<SKILL_DIR>/scripts/codex_subagent.py" help exec        # 独立 run / resume / list
-python3 "<SKILL_DIR>/scripts/codex_subagent.py" help util        # rename / queue / doctor
-python3 "<SKILL_DIR>/scripts/codex_subagent.py" help <子命令>     # 单个子命令完整参数（等价于 <子命令> --help）
-```
+- **特殊参数或无 daemon 兜底**（`--worktree` 并行改同一仓库、`--add-dir`、`--output-schema`、`-i` 图片、`--web-search live`、`--skip-git-repo-check`）：
+  ```sh
+  codex exec -C "/path/to/repo" -s workspace-write --approve-for-me --effort high -o "<tmp_last_msg>" - <<'TASK'
+  ...
+  TASK
+  ```
+  使用 `-o <tmp_last_msg>` 读取最终回复，避免流式输出撑爆上下文；只读任务改用 `-s read-only`。
+- **一键代码评审**：`codex review --uncommitted` / `codex review --base main` / `codex review --commit <sha>`。
+- **环境诊断**：`codex doctor --json` 与 `codex app-server daemon version`。

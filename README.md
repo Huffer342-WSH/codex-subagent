@@ -2,21 +2,22 @@
 
 English | [简体中文](README.zh-CN.md)
 
-An Agent Skill that lets a host coding agent (such as Antigravity CLI / `agy`, Claude Code, or Cursor) delegate coding, independent review, debugging, and multi-turn iteration to your local **Codex CLI**, with live terminal takeover, automatic handback, mid-turn steering, cancellation, and cross-session resumption.
+A lightweight Agent Skill that lets a host coding agent (such as Antigravity / `agy`, Claude Code, or Cursor) delegate coding, independent review, debugging, and multi-turn iteration to your local **Codex CLI** via its shared daemon—adding mid-turn steering, cancellation, structured verification output, and effortless session reuse across Linux, macOS, and Windows.
 
-## Key Capabilities
+## Design Philosophy
 
-- **Live shared-daemon mode (default)**: `dispatch` starts a Codex turn on the local shared daemon and immediately prints a copyable `takeover_command`. You can attach the native Codex TUI at any time (`attach`), steer an active turn (`steer`), interrupt it (`cancel`), and let the host agent wait via `reclaim` until both the terminal takeover and active turn finish.
-- **Structured verification output**: `inspect` and `reclaim` return recent turns along with deduplicated `touched_files` and `commands` (command, status, exit code) so the host agent can independently verify edits and test runs.
-- **Standalone exec mode**: `run` and `resume` support `--worktree` (parallel isolated edits in the same repo), `--add-dir`, `--profile`, `--output-schema`, `--search`, `-i` (images), and `--dry-run`, while preserving full stderr logs (`stderr_log`) on failure.
-- **Cross-session lookup & diagnostics**: `list` tracks task titles, working directories, and Codex thread UUIDs in `${XDG_STATE_HOME:-$HOME/.local/state}/codex-subagent/sessions.sqlite3` (scoped by `CODEX_HOME`). `doctor` checks the local `codex` CLI, authentication status, `config.toml` defaults, shared daemon, and live-mode runtime dependencies.
+Instead of re-wrapping every `codex` CLI flag, this skill keeps a **single ~300-line script** solely for capabilities the raw CLI does not expose:
+
+- **Async dispatch, auto-archive & structured results (`start` / `wait` / `inspect`)**: Launches a turn on the local shared daemon and summarizes recent turns with deduplicated `touched_files` and `commands` (command, status, exit code) without flooding host context with raw JSONL deltas. `wait` automatically archives completed sessions (`--keep` to skip, or `start --ephemeral` for zero-disk queries) so subagent runs do not clutter your normal Codex App sidebar.
+- **Mid-turn control (`steer` / `cancel`)**: Steer an active turn with `turn/steer` (with optional `--turn` guard) or cleanly interrupt it with `turn/interrupt`.
+- **Multi-turn & on-demand promotion (`continue` / `list` / `rename` / `unarchive`)**: Query Codex's own `thread/list` (both active and archived) directly by working directory, seamlessly `continue` archived sessions, rename threads, and promote any session into your normal Codex App list on demand via `unarchive` (or `codex unarchive <thread_id>`).
+- **Native CLI for everything else**: Special flags (`--worktree`, `--output-schema`, `--add-dir`, `-i`, `--web-search`), `codex review`, and `codex doctor --json` are invoked directly via the native Codex CLI as guided in [SKILL.md](skills/codex-subagent/SKILL.md).
 
 ## Prerequisites
 
-- Python 3.10+
+- Python 3.10+ (`python3` on Linux/macOS; `python` on Windows — avoid the Microsoft Store `python3` stub)
 - Local [Codex CLI](https://github.com/openai/codex) installed and authenticated (`codex login`)
-- A host agent that supports Agent Skills
-- For live mode (`dispatch` / `steer` / `cancel` / `attach` / `reclaim` / `continue`): local Codex shared daemon plus `websockets` (15/16) or `uv` (which auto-provisions `websockets`)
+- Python `websockets` (15/16) or `uv` (which auto-provisions `websockets` via PEP 723 metadata). On Windows, the script connects to the local Codex shared daemon natively over Winsock `AF_UNIX`.
 
 ## Installation
 
@@ -26,18 +27,17 @@ Install from GitHub with `gh skill install`, replacing `<SKILLS_DIR>` with your 
 gh skill install Huffer342-WSH/codex-subagent codex-subagent --dir "<SKILLS_DIR>"
 ```
 
-If you have already cloned this repository, install from the local checkout:
+Or install from a local clone:
 
 ```sh
 gh skill install . codex-subagent --from-local --dir "<SKILLS_DIR>"
 ```
 
-If `<SKILLS_DIR>/codex-subagent` already exists as a custom copy or symlink, verify which version you want to keep before installing. Start a new agent session to load the skill.
-
-Verify your local environment at any time:
+Verify your local Codex installation and shared daemon:
 
 ```sh
-python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" doctor
+codex doctor --json
+codex app-server daemon version
 ```
 
 ## Usage
@@ -46,37 +46,29 @@ In any host agent with this skill loaded, ask naturally:
 
 > "Ask Codex to run a read-only review of the configuration loader in this repo."
 
-> "Continue that review session and ask Codex to check empty-config handling as well."
+> "Steer that Codex turn to also check empty-config handling."
 
-The skill invokes `dispatch` by default and shows a `takeover_command` so you can open the live session in native Codex TUI whenever needed. While you watch or intervene, `reclaim` waits for your terminal to exit and the active turn to settle before handing control back to the host agent.
+> "Cancel the current turn and list recent Codex sessions in this repo."
 
-List recorded sessions for the current working directory:
-
-```sh
-python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" list -C "$PWD"
-```
-
-Full command reference and workflow rules are documented in [skills/codex-subagent/SKILL.md](skills/codex-subagent/SKILL.md), or inspect them directly via the script:
+Inspect script subcommands directly:
 
 ```sh
-python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" help live
-python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" help exec
-python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" help util
+python3 "<SKILLS_DIR>/codex-subagent/scripts/codex_subagent.py" --help   # use `python` on Windows
 ```
+
+Full workflow rules and native CLI recipes are documented in [skills/codex-subagent/SKILL.md](skills/codex-subagent/SKILL.md).
 
 ## Update & Uninstall
-
-Update an existing GitHub installation:
 
 ```sh
 gh skill update codex-subagent --dir "<SKILLS_DIR>"
 ```
 
-To uninstall, remove the `codex-subagent` directory from `<SKILLS_DIR>`. Your Codex conversations and local session index remain intact in user state directories and can be reused after reinstalling.
+To uninstall, remove the `codex-subagent` directory from `<SKILLS_DIR>`. Your Codex conversations remain intact in `$CODEX_HOME` (`~/.codex`).
 
 ## Development & Verification
 
 ```sh
 gh skill publish . --dry-run
-python3 -B -m unittest discover -s tests -v
+python3 -B -m unittest discover -s tests -v   # use `python` on Windows
 ```
